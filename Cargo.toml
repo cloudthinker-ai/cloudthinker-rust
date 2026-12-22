@@ -1,0 +1,95 @@
+[dependencies]
+serde_json = "1"
+thiserror = "2"
+url = "2"
+
+[dependencies.reqwest]
+default-features = false
+features = ["rustls"]
+version = "0.13.4"
+
+[dependencies.serde]
+features = ["derive"]
+version = "1"
+
+[dependencies.tokio]
+features = [
+    "macros",
+    "sync",
+    "time",
+]
+version = "1"
+
+[dependencies.uuid]
+features = ["v4"]
+version = "1"
+
+[dev-dependencies]
+wiremock = "0.6"
+
+[dev-dependencies.tokio]
+features = [
+    "macros",
+    "rt-multi-thread",
+    "sync",
+    "time",
+]
+version = "1"
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+dbg_macro = "deny"
+expect_used = "deny"
+mem_forget = "deny"
+panic = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[package]
+categories = [
+    "api-bindings",
+    "asynchronous",
+]
+description = "Typed Rust client for the CloudThinker public API"
+documentation = "https://docs.rs/cloudthinker-sdk"
+edition = "2024"
+homepage = "https://github.com/cloudthinker-ai/cloudthinker-rust"
+include = [
+    "src/**",
+    "examples/**",
+    "tests/**",
+    "Cargo.toml",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE",
+]
+keywords = [
+    "cloudthinker",
+    "sdk",
+    "api",
+    "async",
+]
+license = "Apache-2.0"
+name = "cloudthinker-sdk"
+readme = "README.md"
+repository = "https://github.com/cloudthinker-ai/cloudthinker-rust"
+rust-version = "1.90"
+version = "0.1.0"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = [
+    "--cfg",
+    "docsrs",
+]
