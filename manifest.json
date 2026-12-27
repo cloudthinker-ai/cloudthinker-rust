@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "source_commit": "7eabb4cecc8ac32b15b7f73a6ee44d09ebcb703e",
+  "source_commit": "c68fab9f5410bd4bd85f69dc1565c525b7d886ff",
   "dirty": false,
   "contract_sha256": "4e68bd4a0a912f41ee55844f5a3181a08cc36a02a3079f6e181fcedeaf0c2dd5",
   "operations": 84,
@@ -40,6 +40,6 @@
     "src/page.rs": "b63df9ba555477fbb54c5b1a6ea396eb8c4ffdcf53388d8307b4fd6920839253",
     "src/surface.rs": "9f7da10a4721c8049d1a46e8ecb255030962acfc8597f38facd7a11e1f04c3af",
     "src/transport.rs": "6a46530e0680d989e07397e69f0e47c60d8f18270656b4b5393f69b20e42e8d5",
-    "tests/contract.rs": "869faaa70ee2e4bcf43a293327d4db52a1163ac312022ff8baff1a3df7f47d7c"
+    "tests/contract.rs": "28277b130e3a25205b3750f1f01e303130aeb21cf09632ed6bda02a10e266f0f"
   }
 }

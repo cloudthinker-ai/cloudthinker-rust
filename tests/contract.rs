@@ -1604,7 +1604,10 @@ async fn call_options_timeout_and_connection_timeout_floor() {
 
 #[tokio::test]
 async fn approved_state_is_terminal_and_poll_error_preserves_cursor_and_state() {
-    assert_eq!(ExecutionState::from_wire("approved"), ExecutionState::Approved);
+    assert_eq!(
+        ExecutionState::from_wire("approved"),
+        ExecutionState::Approved
+    );
     assert_eq!(ExecutionState::Approved.as_str(), "approved");
     assert!(ExecutionState::Approved.is_terminal());
 
