@@ -243,6 +243,28 @@ pub struct ExecutionWaitResult<T> {
     pub final_update: Option<ExecutionPollUpdate<T>>,
 }
 
+fn poll_cursor(current: Option<String>, received: Option<String>) -> Option<String> {
+    let Some(candidate) = received.as_deref() else {
+        return current;
+    };
+    let Some(previous) = current.as_deref() else {
+        return received;
+    };
+    if [previous, candidate]
+        .iter()
+        .any(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return received;
+    }
+    let previous = previous.trim_start_matches('0');
+    let candidate = candidate.trim_start_matches('0');
+    if (candidate.len(), candidate) < (previous.len(), previous) {
+        current
+    } else {
+        received
+    }
+}
+
 /// Cursor-streaming execution poller shared across CLI, Desktop, MCP, Embed,
 /// Mobile, and API clients.
 ///
@@ -298,10 +320,11 @@ where
             }
             fetched = fetch(cursor.as_deref()) => fetched?,
         };
+        cursor = poll_cursor(cursor, next_cursor);
         poll += 1;
         let update = ExecutionPollUpdate {
             poll,
-            cursor: next_cursor.clone(),
+            cursor: cursor.clone(),
             state: state.clone(),
             payload,
             meta,
@@ -321,7 +344,6 @@ where
             });
         }
 
-        cursor = next_cursor;
         last_update = Some(update);
         let sleep_for = match deadline {
             Some(d) => {

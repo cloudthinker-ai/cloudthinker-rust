@@ -16,7 +16,10 @@ use cloudthinker_sdk::{
 };
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
+use thiserror as _;
 use tokio::sync::watch;
+use url as _;
+use uuid as _;
 use wiremock::matchers::{header, header_exists, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -1267,4 +1270,68 @@ async fn decode_error_204_no_content_and_custom_http_client_work_cleanly() {
         .unwrap();
     assert!(deleted_opt.data.is_none());
     assert_eq!(deleted_opt.meta.status, 204);
+}
+
+#[tokio::test]
+async fn execution_cursor_never_regresses() {
+    let replies = [
+        Some("9"),
+        Some("10"),
+        Some("09"),
+        None,
+        Some("11"),
+        Some("1"),
+    ];
+    let mut seen = Vec::new();
+    let mut updates = Vec::new();
+    let config = ExecutionWaitConfig::new()
+        .with_initial_interval(Duration::ZERO)
+        .with_max_polls(replies.len());
+    let result = wait_for_execution(
+        &config,
+        |cursor| {
+            seen.push(cursor.map(str::to_owned));
+            let poll = seen.len();
+            async move {
+                let state = if poll == replies.len() {
+                    ExecutionState::Succeeded
+                } else {
+                    ExecutionState::Running
+                };
+                let meta =
+                    cloudthinker_sdk::Meta::from_response(200, &reqwest::header::HeaderMap::new());
+                Ok((state, replies[poll - 1].map(str::to_owned), poll, meta))
+            }
+        },
+        |update| updates.push(update.cursor.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        seen.iter().map(Option::as_deref).collect::<Vec<_>>(),
+        [
+            None,
+            Some("9"),
+            Some("10"),
+            Some("10"),
+            Some("10"),
+            Some("11")
+        ]
+    );
+    assert_eq!(
+        updates.iter().map(Option::as_deref).collect::<Vec<_>>(),
+        [
+            Some("9"),
+            Some("10"),
+            Some("10"),
+            Some("10"),
+            Some("11"),
+            Some("11")
+        ]
+    );
+    assert_eq!(
+        result.stop_reason,
+        ExecutionStopReason::Terminal(ExecutionState::Succeeded)
+    );
+    assert_eq!(result.final_update.unwrap().cursor.as_deref(), Some("11"));
 }

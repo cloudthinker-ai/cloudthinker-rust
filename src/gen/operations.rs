@@ -551,6 +551,58 @@ pub const OPERATIONS: &[OperationMeta] = &[
         item_schema: None,
     },
     OperationMeta {
+        id: "library.items.create",
+        module: "library",
+        resource: "items",
+        verb: "create",
+        method: "POST",
+        path: "/v1/workspaces/{workspace_id}/library/items",
+        workspace_scoped: true,
+        paginated: false,
+        body_schema: Some("LibraryItemCreate"),
+        response_schema: Some("LibraryItem"),
+        item_schema: None,
+    },
+    OperationMeta {
+        id: "library.items.get",
+        module: "library",
+        resource: "items",
+        verb: "get",
+        method: "GET",
+        path: "/v1/workspaces/{workspace_id}/library/items/{item_id}",
+        workspace_scoped: true,
+        paginated: false,
+        body_schema: None,
+        response_schema: Some("LibraryItemDetail"),
+        item_schema: None,
+    },
+    OperationMeta {
+        id: "library.items.list",
+        module: "library",
+        resource: "items",
+        verb: "list",
+        method: "GET",
+        path: "/v1/workspaces/{workspace_id}/library/items",
+        workspace_scoped: true,
+        paginated: true,
+        body_schema: None,
+        response_schema: Some("LibraryItemPage"),
+        item_schema: Some("LibraryItem"),
+    },
+    OperationMeta {
+        id: "library.items.update",
+        module: "library",
+        resource: "items",
+        verb: "update",
+        method: "PATCH",
+        path: "/v1/workspaces/{workspace_id}/library/items/{item_id}",
+        workspace_scoped: true,
+        paginated: false,
+        body_schema: Some("LibraryItemUpdate"),
+        response_schema: Some("LibraryItem"),
+        item_schema: None,
+    },
+    OperationMeta {
         id: "optimize.issues.get",
         module: "optimize",
         resource: "issues",
@@ -1935,6 +1987,87 @@ impl GuardrailsPatternsListQuery {
     #[must_use]
     pub fn to_query_pairs(&self) -> Vec<(String, String)> {
         let mut pairs = Vec::new();
+        if let Some(value) = self.limit.as_ref() {
+            pairs.push(("limit".to_owned(), value.to_string()));
+        }
+        if let Some(value) = self.cursor.as_ref() {
+            pairs.push(("cursor".to_owned(), value.to_string()));
+        }
+        pairs
+    }
+}
+
+/// Query parameters for `library.items.list`.
+#[derive(Debug, Default, Clone)]
+#[non_exhaustive]
+pub struct LibraryItemsListQuery {
+    /// Query parameter `search`.
+    pub search: Option<String>,
+    /// Query parameter `folder_id`.
+    pub folder_id: Option<String>,
+    /// Query parameter `kind`.
+    pub kind: Option<String>,
+    /// Query parameter `limit`.
+    pub limit: Option<i64>,
+    /// Query parameter `cursor`.
+    pub cursor: Option<String>,
+}
+
+impl LibraryItemsListQuery {
+    /// Creates an empty [`LibraryItemsListQuery`] with all optional parameters unset.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the `search` query parameter.
+    #[must_use]
+    pub fn search(mut self, value: impl Into<String>) -> Self {
+        self.search = Some(value.into());
+        self
+    }
+
+    /// Sets the `folder_id` query parameter.
+    #[must_use]
+    pub fn folder_id(mut self, value: impl Into<String>) -> Self {
+        self.folder_id = Some(value.into());
+        self
+    }
+
+    /// Sets the `kind` query parameter.
+    #[must_use]
+    pub fn kind(mut self, value: impl Into<String>) -> Self {
+        self.kind = Some(value.into());
+        self
+    }
+
+    /// Sets the `limit` query parameter.
+    #[must_use]
+    pub fn limit(mut self, value: i64) -> Self {
+        self.limit = Some(value);
+        self
+    }
+
+    /// Sets the `cursor` query parameter.
+    #[must_use]
+    pub fn cursor(mut self, value: impl Into<String>) -> Self {
+        self.cursor = Some(value.into());
+        self
+    }
+
+    /// Encodes query parameters as ordered key/value pairs.
+    #[must_use]
+    pub fn to_query_pairs(&self) -> Vec<(String, String)> {
+        let mut pairs = Vec::new();
+        if let Some(value) = self.search.as_ref() {
+            pairs.push(("search".to_owned(), value.to_string()));
+        }
+        if let Some(value) = self.folder_id.as_ref() {
+            pairs.push(("folder_id".to_owned(), value.to_string()));
+        }
+        if let Some(value) = self.kind.as_ref() {
+            pairs.push(("kind".to_owned(), value.to_string()));
+        }
         if let Some(value) = self.limit.as_ref() {
             pairs.push(("limit".to_owned(), value.to_string()));
         }
@@ -3459,6 +3592,12 @@ impl CloudThinker {
         GuardrailsModule { client: self }
     }
 
+    /// Accesses operations under the `library` API module.
+    #[must_use]
+    pub fn library(&self) -> LibraryModule<'_> {
+        LibraryModule { client: self }
+    }
+
     /// Accesses operations under the `optimize` API module.
     #[must_use]
     pub fn optimize(&self) -> OptimizeModule<'_> {
@@ -4551,6 +4690,109 @@ impl<'a> GuardrailsPatternsResource<'a> {
                     operation_id: "guardrails.patterns.update",
                     method: Method::PATCH,
                     path_template: "/v1/workspaces/{workspace_id}/guardrails/patterns/{pattern_id}",
+                    path_params: &path_params,
+                    query: &[],
+                },
+                Some(body),
+                Some(options),
+            )
+            .await
+    }
+}
+
+/// Accessor for the `library` API module.
+#[derive(Debug, Clone, Copy)]
+pub struct LibraryModule<'a> {
+    client: &'a CloudThinker,
+}
+
+impl<'a> LibraryModule<'a> {
+    /// Accesses `library.items` operations.
+    #[must_use]
+    pub fn items(&self) -> LibraryItemsResource<'a> {
+        LibraryItemsResource {
+            client: self.client,
+        }
+    }
+}
+
+/// Accessor for `library.items` operations.
+#[derive(Debug, Clone, Copy)]
+pub struct LibraryItemsResource<'a> {
+    client: &'a CloudThinker,
+}
+
+impl<'a> LibraryItemsResource<'a> {
+    /// `POST /v1/workspaces/{workspace_id}/library/items` (`library.items.create`).
+    pub async fn create<B: Serialize + Sync, R: DeserializeOwned>(
+        &self,
+        body: &B,
+        options: &WriteOptions,
+    ) -> Result<Response<R>, Error> {
+        self.client
+            .call_operation(
+                OperationCall {
+                    operation_id: "library.items.create",
+                    method: Method::POST,
+                    path_template: "/v1/workspaces/{workspace_id}/library/items",
+                    path_params: &[],
+                    query: &[],
+                },
+                Some(body),
+                Some(options),
+            )
+            .await
+    }
+
+    /// `GET /v1/workspaces/{workspace_id}/library/items/{item_id}` (`library.items.get`).
+    pub async fn get<R: DeserializeOwned>(&self, item_id: &str) -> Result<Response<R>, Error> {
+        let path_params = [("item_id", item_id)];
+        self.client
+            .call_operation(
+                OperationCall {
+                    operation_id: "library.items.get",
+                    method: Method::GET,
+                    path_template: "/v1/workspaces/{workspace_id}/library/items/{item_id}",
+                    path_params: &path_params,
+                    query: &[],
+                },
+                None::<&()>,
+                None,
+            )
+            .await
+    }
+
+    /// `GET /v1/workspaces/{workspace_id}/library/items` (`library.items.list`).
+    pub async fn list<I: DeserializeOwned>(
+        &self,
+        query: Option<&LibraryItemsListQuery>,
+    ) -> Result<Page<I>, Error> {
+        let query_pairs = query.map_or_else(Vec::new, |q| q.to_query_pairs());
+        self.client
+            .raw_page(
+                Method::GET,
+                "/v1/workspaces/{workspace_id}/library/items",
+                &[],
+                &query_pairs,
+                RetryPolicy::Standard,
+            )
+            .await
+    }
+
+    /// `PATCH /v1/workspaces/{workspace_id}/library/items/{item_id}` (`library.items.update`).
+    pub async fn update<B: Serialize + Sync, R: DeserializeOwned>(
+        &self,
+        item_id: &str,
+        body: &B,
+        options: &WriteOptions,
+    ) -> Result<Response<R>, Error> {
+        let path_params = [("item_id", item_id)];
+        self.client
+            .call_operation(
+                OperationCall {
+                    operation_id: "library.items.update",
+                    method: Method::PATCH,
+                    path_template: "/v1/workspaces/{workspace_id}/library/items/{item_id}",
                     path_params: &path_params,
                     query: &[],
                 },

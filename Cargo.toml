@@ -49,11 +49,8 @@ unimplemented = "deny"
 unwrap_used = "deny"
 
 [lints.rust]
-missing_docs = "warn"
 unsafe_code = "forbid"
-
-[lints.rustdoc]
-broken_intra_doc_links = "deny"
+unused_crate_dependencies = "deny"
 
 [package]
 categories = [
@@ -93,3 +90,9 @@ rustdoc-args = [
     "--cfg",
     "docsrs",
 ]
+
+[profile.dev]
+opt-level = 0
+
+[profile.release]
+opt-level = 3

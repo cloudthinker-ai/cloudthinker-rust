@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 #![deny(
+    rustdoc::broken_intra_doc_links,
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
@@ -46,6 +48,9 @@
 //!     Ok(())
 //! }
 //! ```
+
+#[cfg(test)]
+use wiremock as _;
 
 pub mod auth;
 pub mod client;

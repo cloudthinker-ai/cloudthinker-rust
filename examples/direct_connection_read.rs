@@ -4,7 +4,12 @@ use cloudthinker_sdk::{
     ClientSurface, CloudThinker, ConfigError, Error, ExecutionState, ExecutionWaitConfig,
     SurfaceProfile, WriteOptions, operations::ConnectionsExecutionsGetQuery, wait_for_execution,
 };
+use reqwest as _;
 use serde::{Deserialize, Serialize};
+use thiserror as _;
+use url as _;
+use uuid as _;
+use wiremock as _;
 
 #[derive(Debug, Deserialize)]
 struct TargetList {

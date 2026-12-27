@@ -1,7 +1,12 @@
 //! Example demonstrating token inspection and paginated review listing.
 
 use cloudthinker_sdk::{CloudThinker, operations::ReviewReviewsListQuery};
+use reqwest as _;
 use serde::Deserialize;
+use thiserror as _;
+use url as _;
+use uuid as _;
+use wiremock as _;
 
 #[derive(Debug, Deserialize)]
 struct TokenSummary {
