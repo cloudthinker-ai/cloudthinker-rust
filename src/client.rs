@@ -5,23 +5,57 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Method;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::auth::{OAuthConfig, TokenProvider};
 use crate::errors::{ConfigError, DecodeError, Error, decode_json_response};
 use crate::meta::Response;
-use crate::page::{Page, PageData};
+use crate::page::{Page, PageContinuation, PageData};
 use crate::surface::{ConfirmDecision, ConfirmRequest, SurfaceProfile};
 use crate::transport::{
-    RetryPolicy, Transport, WriteOptions, render_path_template, validate_base_url,
-    validate_path_segment,
+    CallOptions, RetryPolicy, SendOptions, Transport, WriteOptions, render_path_template,
+    validate_base_url, validate_path_segment,
 };
 
 /// Default CloudThinker public API base URL.
 pub const DEFAULT_URL: &str = "https://app.cloudthinker.io/api/public";
 const DEFAULT_RETRIES: usize = 2;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_CONNECTION_EXEC_TIMEOUT_SECS: u64 = 120;
+const CONNECTION_TIMEOUT_GRACE_SECS: u64 = 30;
+const CONNECTION_RESUME_TIMEOUT_FLOOR: Duration =
+    Duration::from_secs(DEFAULT_CONNECTION_EXEC_TIMEOUT_SECS + CONNECTION_TIMEOUT_GRACE_SECS);
+
+#[derive(Deserialize)]
+struct ConnectionTimeoutBody {
+    #[serde(default)]
+    timeout: Option<u64>,
+    #[serde(default)]
+    run_in_background: Option<bool>,
+}
+
+fn connection_timeout_floor(operation_id: &str, body_bytes: Option<&[u8]>) -> Option<Duration> {
+    match operation_id {
+        "connections.writes.resume" => Some(CONNECTION_RESUME_TIMEOUT_FLOOR),
+        "connections.reads.create" | "connections.writes.create" => {
+            if let Some(bytes) = body_bytes
+                && let Ok(parsed) = serde_json::from_slice::<ConnectionTimeoutBody>(bytes)
+            {
+                if parsed.run_in_background == Some(true) {
+                    return None;
+                }
+                if let Some(secs) = parsed.timeout.filter(|&v| v > 0) {
+                    return Some(Duration::from_secs(
+                        secs.saturating_add(CONNECTION_TIMEOUT_GRACE_SECS),
+                    ));
+                }
+            }
+            Some(CONNECTION_RESUME_TIMEOUT_FLOOR)
+        }
+        _ => None,
+    }
+}
 
 /// Builder for [`CloudThinker`].
 #[derive(Default)]
@@ -152,6 +186,7 @@ impl CloudThinkerBuilder {
         Ok(CloudThinker {
             transport: Arc::new(transport),
             workspace,
+            call_options: CallOptions::new(),
         })
     }
 }
@@ -164,6 +199,7 @@ impl CloudThinkerBuilder {
 pub struct CloudThinker {
     transport: Arc<Transport>,
     workspace: Option<String>,
+    call_options: CallOptions,
 }
 
 impl fmt::Debug for CloudThinker {
@@ -183,6 +219,8 @@ pub(crate) struct OperationCall<'a> {
     pub(crate) path_template: &'a str,
     pub(crate) path_params: &'a [(&'a str, &'a str)],
     pub(crate) query: &'a [(String, String)],
+    pub(crate) confirm: bool,
+    pub(crate) default_retry_policy: RetryPolicy,
 }
 
 impl CloudThinker {
@@ -224,7 +262,25 @@ impl CloudThinker {
         Ok(Self {
             transport: Arc::clone(&self.transport),
             workspace: Some(validated),
+            call_options: self.call_options,
         })
+    }
+
+    /// Returns a lightweight client handle carrying per-request [`CallOptions`]
+    /// overrides while sharing the underlying HTTP pool and auth state.
+    #[must_use]
+    pub fn with_call_options(&self, options: CallOptions) -> Self {
+        Self {
+            transport: Arc::clone(&self.transport),
+            workspace: self.workspace.clone(),
+            call_options: options,
+        }
+    }
+
+    /// Returns a lightweight client handle with a per-request HTTP timeout override.
+    #[must_use]
+    pub fn with_timeout(&self, timeout: Duration) -> Self {
+        self.with_call_options(self.call_options.with_timeout(timeout))
     }
 
     /// Returns the configured [`SurfaceProfile`].
@@ -261,13 +317,8 @@ impl CloudThinker {
                 Some(opts) => (opts.confirm_target.clone(), opts.confirm_summary.clone()),
                 None => (None, None),
             };
-            self.run_confirm(
-                path_template,
-                method.as_str(),
-                &rendered_path,
-                target,
-                summary,
-            )?;
+            let operation = format!("{} {path_template}", method.as_str());
+            self.run_confirm(&operation, method.as_str(), &rendered_path, target, summary)?;
         }
         let body_bytes = match body {
             Some(payload) => Some(serde_json::to_vec(payload).map_err(|err| {
@@ -276,13 +327,33 @@ impl CloudThinker {
             None => None,
         };
         let url = self.transport.build_url(&rendered_path, query)?;
-        let (key, etag, retry_policy) = match write_options {
-            Some(opts) => (opts.key.clone(), opts.etag.clone(), opts.retry_policy),
-            None => (None, None, RetryPolicy::Standard),
+        let (key, etag, explicit_retry, explicit_timeout) = match write_options {
+            Some(opts) => (
+                opts.key.clone(),
+                opts.etag.clone(),
+                opts.retry_policy,
+                opts.timeout,
+            ),
+            None => (None, None, None, None),
         };
+        let retry_policy = explicit_retry
+            .or(self.call_options.retry_policy)
+            .unwrap_or(RetryPolicy::Standard);
+        let timeout = explicit_timeout.or(self.call_options.timeout);
         let raw = self
             .transport
-            .send(method, url, body_bytes, key, etag, retry_policy)
+            .send(
+                method,
+                url,
+                body_bytes,
+                SendOptions {
+                    idempotency_key: key,
+                    etag,
+                    retry_policy,
+                    timeout,
+                    timeout_floor: None,
+                },
+            )
             .await?;
         let data: R = decode_json_response("Failed to decode API response", &raw.bytes, &raw.meta)?;
         Ok(Response {
@@ -305,9 +376,22 @@ impl CloudThinker {
     {
         let rendered_path = self.render_scoped_path(path_template, path_params)?;
         let url = self.transport.build_url(&rendered_path, query)?;
+        let effective_policy = self.call_options.retry_policy.unwrap_or(retry_policy);
+        let timeout = self.call_options.timeout;
         let raw = self
             .transport
-            .send(method.clone(), url, None, None, None, retry_policy)
+            .send(
+                method.clone(),
+                url,
+                None,
+                SendOptions {
+                    idempotency_key: None,
+                    etag: None,
+                    retry_policy: effective_policy,
+                    timeout,
+                    timeout_floor: None,
+                },
+            )
             .await?;
         let data: PageData<I> = serde_json::from_slice(&raw.bytes).map_err(|err| {
             Error::Decode(DecodeError::from_json(
@@ -320,11 +404,14 @@ impl CloudThinker {
         Ok(Page::new(
             data,
             raw.meta,
-            Arc::clone(&self.transport),
-            method,
-            rendered_path,
-            query.to_vec(),
-            retry_policy,
+            PageContinuation {
+                transport: Arc::clone(&self.transport),
+                method,
+                path: rendered_path,
+                base_query: query.to_vec(),
+                retry_policy: effective_policy,
+                timeout,
+            },
         ))
     }
 
@@ -340,7 +427,9 @@ impl CloudThinker {
         R: DeserializeOwned,
     {
         let rendered_path = self.render_scoped_path(call.path_template, call.path_params)?;
-        if self.transport.surface().has_confirm_hook() && is_write_method(&call.method) {
+        if self.transport.surface().has_confirm_hook()
+            && (call.confirm || is_write_method(&call.method))
+        {
             let (target, summary) = match write_options {
                 Some(opts) => (opts.confirm_target.clone(), opts.confirm_summary.clone()),
                 None => (None, None),
@@ -360,13 +449,38 @@ impl CloudThinker {
             None => None,
         };
         let url = self.transport.build_url(&rendered_path, call.query)?;
-        let (key, etag, retry_policy) = match write_options {
-            Some(opts) => (opts.key.clone(), opts.etag.clone(), opts.retry_policy),
-            None => (None, None, RetryPolicy::Standard),
+        let (key, etag, explicit_retry, explicit_timeout) = match write_options {
+            Some(opts) => (
+                opts.key.clone(),
+                opts.etag.clone(),
+                opts.retry_policy,
+                opts.timeout,
+            ),
+            None => (None, None, None, None),
+        };
+        let retry_policy = explicit_retry
+            .or(self.call_options.retry_policy)
+            .unwrap_or(call.default_retry_policy);
+        let timeout = explicit_timeout.or(self.call_options.timeout);
+        let timeout_floor = if timeout.is_none() {
+            connection_timeout_floor(call.operation_id, body_bytes.as_deref())
+        } else {
+            None
         };
         let raw = self
             .transport
-            .send(call.method, url, body_bytes, key, etag, retry_policy)
+            .send(
+                call.method,
+                url,
+                body_bytes,
+                SendOptions {
+                    idempotency_key: key,
+                    etag,
+                    retry_policy,
+                    timeout,
+                    timeout_floor,
+                },
+            )
             .await?;
         let data: R = decode_json_response("Failed to decode API response", &raw.bytes, &raw.meta)?;
         Ok(Response {

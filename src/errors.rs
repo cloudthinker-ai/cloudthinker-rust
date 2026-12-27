@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::executions::ExecutionState;
 use crate::meta::Meta;
 
 /// Open enum of CloudThinker API error categories.
@@ -389,6 +390,19 @@ pub enum Error {
     ConfirmationDeclined {
         /// Operation identifier or path template that was declined.
         operation: String,
+    },
+    /// Polling an execution failed after zero or more successful updates.
+    #[error("execution poll {poll} failed: {source}")]
+    ExecutionPoll {
+        /// Underlying API or transport error returned by the poll callback.
+        #[source]
+        source: Box<Error>,
+        /// Last observed cursor before the failure, preserved for safe resumption.
+        cursor: Option<String>,
+        /// Last observed execution state before the failure, if any.
+        last_state: Option<ExecutionState>,
+        /// 1-based poll attempt that failed.
+        poll: usize,
     },
 }
 

@@ -9,10 +9,10 @@ use cloudthinker_sdk::operations::{
     ReviewReviewsListQuery,
 };
 use cloudthinker_sdk::{
-    Category, ClientSurface, CloudThinker, ConfirmDecision, ConfirmPrompt, ConfirmRequest, Error,
-    ExecutionState, ExecutionStopReason, ExecutionWaitConfig, HttpClient, Meta, Method,
-    OAuthConfig, OPERATIONS, Page, ParseSurfaceError, RetryPolicy, SurfaceProfile, TokenStore,
-    Tokens, WriteOptions, wait_for_execution,
+    CallOptions, Category, ClientSurface, CloudThinker, ConfirmDecision, ConfirmPrompt,
+    ConfirmRequest, Error, ExecutionState, ExecutionStopReason, ExecutionWaitConfig, HttpClient,
+    Meta, Method, OAuthConfig, OPERATIONS, Page, ParseSurfaceError, RetryPolicy, SurfaceProfile,
+    TokenStore, Tokens, WriteOptions, wait_for_execution,
 };
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
@@ -1334,4 +1334,371 @@ async fn execution_cursor_never_regresses() {
         ExecutionStopReason::Terminal(ExecutionState::Succeeded)
     );
     assert_eq!(result.final_update.unwrap().cursor.as_deref(), Some("11"));
+}
+
+#[tokio::test]
+async fn writes_default_no_auto_retry_x_confirm_and_write_timeouts_never_retry() {
+    let create_meta = OPERATIONS
+        .iter()
+        .find(|op| op.id == "connections.writes.create")
+        .expect("connections.writes.create metadata");
+    assert!(create_meta.confirm);
+    assert_eq!(
+        create_meta.default_retry_policy,
+        RetryPolicy::NoAutoRetryOnUnknownOutcome
+    );
+
+    let resume_meta = OPERATIONS
+        .iter()
+        .find(|op| op.id == "connections.writes.resume")
+        .expect("connections.writes.resume metadata");
+    assert_eq!(
+        resume_meta.default_retry_policy,
+        RetryPolicy::NoAutoRetryOnUnknownOutcome
+    );
+
+    let server = MockServer::start().await;
+    let create_hits = Arc::new(AtomicUsize::new(0));
+    let create_hits_ref = Arc::clone(&create_hits);
+    Mock::given(method("POST"))
+        .and(path("/api/public/v1/workspaces/ws-1/connections/writes"))
+        .respond_with(move |_req: &Request| {
+            create_hits_ref.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(503).set_body_json(serde_json::json!({
+                "error": {
+                    "code": "dependency_unavailable",
+                    "category": "dependency_unavailable",
+                    "message": "unknown write outcome",
+                    "outcome": "unknown",
+                    "retryable": true
+                }
+            }))
+        })
+        .mount(&server)
+        .await;
+
+    let resume_hits = Arc::new(AtomicUsize::new(0));
+    let resume_hits_ref = Arc::clone(&resume_hits);
+    Mock::given(method("POST"))
+        .and(path(
+            "/api/public/v1/workspaces/ws-1/connections/writes/exec-1/resume",
+        ))
+        .respond_with(move |_req: &Request| {
+            let n = resume_hits_ref.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                ResponseTemplate::new(503).set_body_json(serde_json::json!({
+                    "error": {
+                        "code": "dependency_unavailable",
+                        "category": "dependency_unavailable",
+                        "message": "unknown resume outcome",
+                        "outcome": "unknown",
+                        "retryable": true
+                    }
+                }))
+            } else {
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": "resumed" }))
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let client = CloudThinker::builder()
+        .url(format!("{}/api/public", server.uri()))
+        .workspace("ws-1")
+        .token("ct_sat_abc")
+        .retries(3)
+        .build()
+        .unwrap();
+
+    // Default WriteOptions::new() on writes.create must NOT retry unknown outcome.
+    let err = client
+        .connections()
+        .writes()
+        .create::<Payload, Payload>(
+            &Payload {
+                value: "run".to_owned(),
+            },
+            &WriteOptions::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Api(api) if api.has_unknown_outcome()));
+    assert_eq!(create_hits.load(Ordering::SeqCst), 1);
+
+    // Default WriteOptions::new() on writes.resume must NOT retry unknown outcome.
+    let err = client
+        .connections()
+        .writes()
+        .resume::<Payload, Payload>("exec-1", None, &WriteOptions::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Api(api) if api.has_unknown_outcome()));
+    assert_eq!(resume_hits.load(Ordering::SeqCst), 1);
+
+    // Explicit RetryPolicy::Standard override allows retrying writes.resume.
+    resume_hits.store(0, Ordering::SeqCst);
+    let resumed = client
+        .connections()
+        .writes()
+        .resume::<Payload, Payload>(
+            "exec-1",
+            None,
+            &WriteOptions::new().with_retry_policy(RetryPolicy::Standard),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resumed.data.value, "resumed");
+    assert_eq!(resume_hits.load(Ordering::SeqCst), 2);
+
+    // Write client timeout must NEVER auto-retry even under RetryPolicy::Standard.
+    let timeout_hits = Arc::new(AtomicUsize::new(0));
+    let timeout_hits_ref = Arc::clone(&timeout_hits);
+    Mock::given(method("POST"))
+        .and(path("/api/public/v1/workspaces/ws-1/slow-write"))
+        .respond_with(move |_req: &Request| {
+            timeout_hits_ref.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(250))
+                .set_body_json(serde_json::json!({ "value": "late" }))
+        })
+        .mount(&server)
+        .await;
+
+    let timeout_err = client
+        .raw_request::<Payload, Payload>(
+            Method::POST,
+            "/v1/workspaces/{workspace_id}/slow-write",
+            &[],
+            &[],
+            Some(&Payload {
+                value: "go".to_owned(),
+            }),
+            Some(
+                &WriteOptions::new()
+                    .with_retry_policy(RetryPolicy::Standard)
+                    .with_timeout(Duration::from_millis(50)),
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(timeout_err, Error::Network(net) if net.timed_out && net.unknown_outcome));
+    assert_eq!(timeout_hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn call_options_timeout_and_connection_timeout_floor() {
+    #[derive(Serialize)]
+    struct ReadBody {
+        targets: Vec<String>,
+        script: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        run_in_background: Option<bool>,
+    }
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/public/v1/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(140))
+                .set_body_json(serde_json::json!({ "value": "ok" })),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/public/v1/workspaces/ws-1/connections/reads"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(140))
+                .set_body_json(serde_json::json!({ "value": "read-ok" })),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/api/public/v1/workspaces/ws-1/connections/writes/exec-1/resume",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(140))
+                .set_body_json(serde_json::json!({ "value": "resume-ok" })),
+        )
+        .mount(&server)
+        .await;
+
+    let client = CloudThinker::builder()
+        .url(format!("{}/api/public", server.uri()))
+        .workspace("ws-1")
+        .token("ct_sat_abc")
+        .retries(0)
+        .timeout(Duration::from_millis(50))
+        .build()
+        .unwrap();
+
+    // Default 50ms client timeout fails on 140ms GET.
+    let err = client.token().get::<Payload>().await.unwrap_err();
+    assert!(matches!(err, Error::Network(net) if net.timed_out));
+
+    // CallOptions::with_timeout overrides client timeout to allow 140ms GET.
+    let ok = client
+        .with_call_options(CallOptions::new().with_timeout(Duration::from_millis(500)))
+        .token()
+        .get::<Payload>()
+        .await
+        .unwrap();
+    assert_eq!(ok.data.value, "ok");
+
+    // Sync connections.reads.create and writes.resume automatically get >= 150s floor.
+    let read_ok = client
+        .connections()
+        .reads()
+        .create::<ReadBody, Payload>(
+            &ReadBody {
+                targets: vec!["pg-main".to_owned()],
+                script: "SELECT 1".to_owned(),
+                run_in_background: None,
+            },
+            &WriteOptions::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read_ok.data.value, "read-ok");
+
+    let resume_ok = client
+        .connections()
+        .writes()
+        .resume::<Payload, Payload>("exec-1", None, &WriteOptions::new())
+        .await
+        .unwrap();
+    assert_eq!(resume_ok.data.value, "resume-ok");
+
+    // Background read does NOT get sync floor -> times out at client 50ms.
+    let bg_err = client
+        .connections()
+        .reads()
+        .create::<ReadBody, Payload>(
+            &ReadBody {
+                targets: vec!["pg-main".to_owned()],
+                script: "SELECT 1".to_owned(),
+                run_in_background: Some(true),
+            },
+            &WriteOptions::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(bg_err, Error::Network(net) if net.timed_out));
+
+    // Explicit per-request WriteOptions::with_timeout overrides floor.
+    let explicit_err = client
+        .connections()
+        .writes()
+        .resume::<Payload, Payload>(
+            "exec-1",
+            None,
+            &WriteOptions::new().with_timeout(Duration::from_millis(50)),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(explicit_err, Error::Network(net) if net.timed_out));
+}
+
+#[tokio::test]
+async fn approved_state_is_terminal_and_poll_error_preserves_cursor_and_state() {
+    assert_eq!(ExecutionState::from_wire("approved"), ExecutionState::Approved);
+    assert_eq!(ExecutionState::Approved.as_str(), "approved");
+    assert!(ExecutionState::Approved.is_terminal());
+
+    let approved = wait_for_execution(
+        &ExecutionWaitConfig::new().with_initial_interval(Duration::from_millis(5)),
+        |_cursor| async {
+            Ok((
+                ExecutionState::Approved,
+                Some("7".to_owned()),
+                "ready",
+                Meta::from_response(200, &HeaderMap::new()),
+            ))
+        },
+        |_update| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        approved.stop_reason,
+        ExecutionStopReason::Terminal(ExecutionState::Approved)
+    );
+    assert_eq!(approved.final_update.unwrap().cursor.as_deref(), Some("7"));
+
+    // Poll error on attempt 2 preserves cursor and last_state from attempt 1.
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_ref = Arc::clone(&step);
+    let err = wait_for_execution(
+        &ExecutionWaitConfig::new().with_initial_interval(Duration::from_millis(5)),
+        move |cursor| {
+            let n = step_ref.fetch_add(1, Ordering::SeqCst);
+            let seen = cursor.map(str::to_owned);
+            async move {
+                if n == 0 {
+                    assert!(seen.is_none());
+                    Ok((
+                        ExecutionState::Running,
+                        Some("10".to_owned()),
+                        1usize,
+                        Meta::from_response(200, &HeaderMap::new()),
+                    ))
+                } else {
+                    assert_eq!(seen.as_deref(), Some("10"));
+                    Err(Error::Network(cloudthinker_sdk::NetworkError::new(
+                        "transient 503",
+                        false,
+                        false,
+                    )))
+                }
+            }
+        },
+        |_update| {},
+    )
+    .await
+    .unwrap_err();
+
+    match err {
+        Error::ExecutionPoll {
+            source,
+            cursor,
+            last_state,
+            poll,
+        } => {
+            assert_eq!(poll, 2);
+            assert_eq!(cursor.as_deref(), Some("10"));
+            assert_eq!(last_state, Some(ExecutionState::Running));
+            assert!(matches!(*source, Error::Network(_)));
+
+            // Resume using preserved cursor.
+            let resumed = wait_for_execution(
+                &ExecutionWaitConfig::new()
+                    .with_initial_interval(Duration::from_millis(5))
+                    .with_initial_cursor(cursor.unwrap()),
+                |c| {
+                    let seen = c.map(str::to_owned);
+                    async move {
+                        assert_eq!(seen.as_deref(), Some("10"));
+                        Ok((
+                            ExecutionState::Succeeded,
+                            Some("12".to_owned()),
+                            2usize,
+                            Meta::from_response(200, &HeaderMap::new()),
+                        ))
+                    }
+                },
+                |_update| {},
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                resumed.stop_reason,
+                ExecutionStopReason::Terminal(ExecutionState::Succeeded)
+            );
+            assert_eq!(resumed.final_update.unwrap().cursor.as_deref(), Some("12"));
+        }
+        other => panic!("expected Error::ExecutionPoll, got {other:?}"),
+    }
 }

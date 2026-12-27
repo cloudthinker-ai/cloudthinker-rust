@@ -23,6 +23,8 @@ pub enum ExecutionState {
     Running,
     /// Execution paused pending human approval before write execution.
     AwaitingApproval,
+    /// Execution write was approved and is ready for explicit resume.
+    Approved,
     /// Execution completed successfully.
     Succeeded,
     /// Execution finished with an error.
@@ -49,6 +51,7 @@ impl ExecutionState {
             Self::Queued => "queued",
             Self::Running => "running",
             Self::AwaitingApproval => "awaiting_approval",
+            Self::Approved => "approved",
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
@@ -67,6 +70,7 @@ impl ExecutionState {
             "queued" | "pending" => Self::Queued,
             "running" | "in_progress" => Self::Running,
             "awaiting_approval" => Self::AwaitingApproval,
+            "approved" => Self::Approved,
             "succeeded" | "completed" => Self::Succeeded,
             "failed" => Self::Failed,
             "cancelled" | "canceled" => Self::Cancelled,
@@ -85,6 +89,7 @@ impl ExecutionState {
         matches!(
             self,
             Self::AwaitingApproval
+                | Self::Approved
                 | Self::Succeeded
                 | Self::Failed
                 | Self::Cancelled
@@ -135,6 +140,8 @@ pub struct ExecutionWaitConfig {
     pub timeout: Duration,
     /// Optional cap on the number of poll attempts.
     pub max_polls: Option<usize>,
+    /// Optional starting cursor for resuming polling after an error or pause.
+    pub initial_cursor: Option<String>,
     /// Optional watch channel that cancels polling when its value becomes `true`.
     pub cancel: Option<watch::Receiver<bool>>,
 }
@@ -147,6 +154,7 @@ impl Default for ExecutionWaitConfig {
             backoff_factor: 1.5,
             timeout: Duration::from_secs(120),
             max_polls: None,
+            initial_cursor: None,
             cancel: None,
         }
     }
@@ -191,6 +199,13 @@ impl ExecutionWaitConfig {
     #[must_use]
     pub const fn with_max_polls(mut self, max_polls: usize) -> Self {
         self.max_polls = Some(max_polls);
+        self
+    }
+
+    /// Sets the starting cursor for resuming polling from a prior observation.
+    #[must_use]
+    pub fn with_initial_cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.initial_cursor = Some(cursor.into());
         self
     }
 
@@ -285,7 +300,7 @@ where
 {
     let deadline = Instant::now().checked_add(config.timeout);
     let mut interval = config.initial_interval;
-    let mut cursor: Option<String> = None;
+    let mut cursor: Option<String> = config.initial_cursor.clone();
     let mut poll = 0usize;
     let mut cancel_rx = config.cancel.clone();
     let mut last_update: Option<ExecutionPollUpdate<T>> = None;
@@ -318,7 +333,17 @@ where
                     final_update: last_update,
                 });
             }
-            fetched = fetch(cursor.as_deref()) => fetched?,
+            fetched = fetch(cursor.as_deref()) => match fetched {
+                Ok(values) => values,
+                Err(err) => {
+                    return Err(Error::ExecutionPoll {
+                        source: Box::new(err),
+                        cursor,
+                        last_state: last_update.as_ref().map(|u| u.state.clone()),
+                        poll: poll + 1,
+                    });
+                }
+            },
         };
         cursor = poll_cursor(cursor, next_cursor);
         poll += 1;

@@ -1,9 +1,9 @@
 {
   "format_version": 1,
-  "source_commit": "9ba5951f169ef980fadae8c117f5eef9c60486ae",
+  "source_commit": "7eabb4cecc8ac32b15b7f73a6ee44d09ebcb703e",
   "dirty": false,
-  "contract_sha256": "624ac01d81f564a7a036a3a968b2d1efc0a44e45f6eb69687c252325ec129fb2",
-  "operations": 83,
+  "contract_sha256": "4e68bd4a0a912f41ee55844f5a3181a08cc36a02a3079f6e181fcedeaf0c2dd5",
+  "operations": 84,
   "generators": {
     "cloudthinker-spec": "source-commit",
     "datamodel-code-generator": "0.90.0",
@@ -30,16 +30,16 @@
     "examples/read_reviews.rs": "165956bf226f25efa024552c27bcdbe789836b908749fed562b6d909b01a99c2",
     "rust-toolchain.toml": "065388cb682c606d7f02487e70f150afccd2326949c4c6247a9fc59f2334fe05",
     "src/auth.rs": "ed5a65ad3207361ba0600acc5d1db5573f60ef02d104ca824fb914aca276634d",
-    "src/client.rs": "dd5e5da7dc58400f160916c204698e84252a8d5e570169831c04b0cec8625293",
-    "src/errors.rs": "c29a44f0dbb799724d0a4b7d336bf0e60a60bb42fcdcb93c5c48166877760eb8",
-    "src/executions.rs": "fad74abe779104babecc4408d70498b76c8dfe0fc871cf45728dce32c0f23913",
+    "src/client.rs": "dc03fef17f39ea110302f77a2dea1f1f19b31a4f4352404997e9bb14e5e51064",
+    "src/errors.rs": "7f9cc67747c07c99ff91fffc884b742d842b7a88c82d88a7084f2ac174e3c331",
+    "src/executions.rs": "736b06273664179a6c0e3880241973011cd7a1ff835e3fe7bb75303b8dfc98de",
     "src/gen/mod.rs": "e2742eafa3ce754193c4ffe7830d00ff59e64fa5b5e33cf200c0ba819e982da2",
-    "src/gen/operations.rs": "61c83f7c19633d3e214cdb02ca180653fb8c2ea8a33374d0e8871bc0bf5bdd2f",
-    "src/lib.rs": "79a39fa9d90faa157b70209ec353d1bb71ce360922034ae4e904b07eaffd4552",
+    "src/gen/operations.rs": "02e691dc93611508e5b5aefa980a7f29641714e2bf30a20328078a1c6ac558b6",
+    "src/lib.rs": "434d70aa1342ca3fbe8712368db01b41a2e23e9b831f6e6e85c70a55bb43ac77",
     "src/meta.rs": "13f9d4e39be0d819ae4ca2fdfb71e93da6f9dde60e8317c7c92dec425c11e12c",
-    "src/page.rs": "7420ffbeecc85be638a699614acee6168032ebf73dc7695c99d1da040805dbc4",
+    "src/page.rs": "b63df9ba555477fbb54c5b1a6ea396eb8c4ffdcf53388d8307b4fd6920839253",
     "src/surface.rs": "9f7da10a4721c8049d1a46e8ecb255030962acfc8597f38facd7a11e1f04c3af",
-    "src/transport.rs": "ef7cbdbc2110c39e33ff715c7468f0bad7453f82f9de771a9aa36eba752eb30e",
-    "tests/contract.rs": "271fd1e527c370391b4a7482ca65c28135c6a29551f35b03b035101c90fc1bf2"
+    "src/transport.rs": "6a46530e0680d989e07397e69f0e47c60d8f18270656b4b5393f69b20e42e8d5",
+    "tests/contract.rs": "869faaa70ee2e4bcf43a293327d4db52a1163ac312022ff8baff1a3df7f47d7c"
   }
 }

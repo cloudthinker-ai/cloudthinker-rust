@@ -1,6 +1,7 @@
 //! Cursor-based pagination types.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use reqwest::Method;
 use serde::Deserialize;
@@ -8,7 +9,7 @@ use serde::de::DeserializeOwned;
 
 use crate::errors::{DecodeError, Error};
 use crate::meta::Meta;
-use crate::transport::{RetryPolicy, Transport};
+use crate::transport::{RetryPolicy, SendOptions, Transport};
 
 /// Wire payload shape for cursor-paginated CloudThinker API endpoints.
 #[derive(Debug, Clone, Deserialize)]
@@ -17,6 +18,16 @@ pub struct PageData<T> {
     pub items: Vec<T>,
     /// Opaque cursor token for fetching the next page, when more items exist.
     pub next_cursor: Option<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PageContinuation {
+    pub(crate) transport: Arc<Transport>,
+    pub(crate) method: Method,
+    pub(crate) path: String,
+    pub(crate) base_query: Vec<(String, String)>,
+    pub(crate) retry_policy: RetryPolicy,
+    pub(crate) timeout: Option<Duration>,
 }
 
 /// A single page of results from a cursor-paginated endpoint, retaining the
@@ -29,11 +40,7 @@ pub struct Page<T> {
     pub cursor: Option<String>,
     /// HTTP response metadata for this page request.
     pub meta: Meta,
-    transport: Arc<Transport>,
-    method: Method,
-    path: String,
-    base_query: Vec<(String, String)>,
-    retry_policy: RetryPolicy,
+    continuation: PageContinuation,
 }
 
 impl<T: std::fmt::Debug> std::fmt::Debug for Page<T> {
@@ -47,24 +54,12 @@ impl<T: std::fmt::Debug> std::fmt::Debug for Page<T> {
 }
 
 impl<T> Page<T> {
-    pub(crate) fn new(
-        data: PageData<T>,
-        meta: Meta,
-        transport: Arc<Transport>,
-        method: Method,
-        path: String,
-        base_query: Vec<(String, String)>,
-        retry_policy: RetryPolicy,
-    ) -> Self {
+    pub(crate) fn new(data: PageData<T>, meta: Meta, continuation: PageContinuation) -> Self {
         Self {
             items: data.items,
             cursor: data.next_cursor,
             meta,
-            transport,
-            method,
-            path,
-            base_query,
-            retry_policy,
+            continuation,
         }
     }
 
@@ -94,24 +89,32 @@ impl<T> Page<T> {
         let Some(cursor) = self.cursor.as_deref() else {
             return Ok(None);
         };
-        let mut query = Vec::with_capacity(self.base_query.len() + 1);
-        for (name, value) in &self.base_query {
+        let mut query = Vec::with_capacity(self.continuation.base_query.len() + 1);
+        for (name, value) in &self.continuation.base_query {
             if name != "cursor" {
                 query.push((name.clone(), value.clone()));
             }
         }
         query.push(("cursor".to_owned(), cursor.to_owned()));
 
-        let url = self.transport.build_url(&self.path, &query)?;
+        let url = self
+            .continuation
+            .transport
+            .build_url(&self.continuation.path, &query)?;
         let raw = self
+            .continuation
             .transport
             .send(
-                self.method.clone(),
+                self.continuation.method.clone(),
                 url,
                 None,
-                None,
-                None,
-                self.retry_policy,
+                SendOptions {
+                    idempotency_key: None,
+                    etag: None,
+                    retry_policy: self.continuation.retry_policy,
+                    timeout: self.continuation.timeout,
+                    timeout_floor: None,
+                },
             )
             .await?;
         let data: PageData<T> = serde_json::from_slice(&raw.bytes).map_err(|err| {
@@ -122,14 +125,6 @@ impl<T> Page<T> {
                 raw.meta.request_id.clone(),
             ))
         })?;
-        Ok(Some(Page::new(
-            data,
-            raw.meta,
-            Arc::clone(&self.transport),
-            self.method.clone(),
-            self.path.clone(),
-            self.base_query.clone(),
-            self.retry_policy,
-        )))
+        Ok(Some(Page::new(data, raw.meta, self.continuation.clone())))
     }
 }

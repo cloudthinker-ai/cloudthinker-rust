@@ -81,7 +81,7 @@ pub use surface::{
     ClientSurface, ConfirmDecision, ConfirmPrompt, ConfirmRequest, NoopConfirm, ParseSurfaceError,
     SurfaceProfile,
 };
-pub use transport::{RetryPolicy, SDK_VERSION, WriteOptions};
+pub use transport::{CallOptions, RetryPolicy, SDK_VERSION, WriteOptions};
 
 /// Convenience re-exports of the most commonly used CloudThinker SDK types.
 pub mod prelude {
@@ -98,5 +98,5 @@ pub mod prelude {
         ClientSurface, ConfirmDecision, ConfirmPrompt, ConfirmRequest, ParseSurfaceError,
         SurfaceProfile,
     };
-    pub use crate::transport::{RetryPolicy, WriteOptions};
+    pub use crate::transport::{CallOptions, RetryPolicy, WriteOptions};
 }

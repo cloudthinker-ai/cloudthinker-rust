@@ -37,6 +37,41 @@ pub enum RetryPolicy {
     NoAutoRetryOnUnknownOutcome,
 }
 
+/// Per-request call options shared across read and write operations.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CallOptions {
+    /// Per-request HTTP timeout override.
+    pub timeout: Option<Duration>,
+    /// Per-request retry policy override.
+    pub retry_policy: Option<RetryPolicy>,
+}
+
+impl CallOptions {
+    /// Creates empty [`CallOptions`] with all overrides unset.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            timeout: None,
+            retry_policy: None,
+        }
+    }
+
+    /// Sets a per-request HTTP timeout override.
+    #[must_use]
+    pub const fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Sets a per-request [`RetryPolicy`] override.
+    #[must_use]
+    pub const fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
+        self.retry_policy = Some(policy);
+        self
+    }
+}
+
 /// Controls for write operations (`POST`, `PATCH`, `PUT`, `DELETE`).
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
@@ -46,9 +81,12 @@ pub struct WriteOptions {
     pub key: Option<String>,
     /// Optimistic concurrency ETag sent in `If-Match`.
     pub etag: Option<String>,
-    /// Retry policy override. Use [`RetryPolicy::NoAutoRetryOnUnknownOutcome`]
-    /// for direct write dispatch/resume operations.
-    pub retry_policy: RetryPolicy,
+    /// Optional retry policy override. When `None`, the operation's default
+    /// policy applies (for example [`RetryPolicy::NoAutoRetryOnUnknownOutcome`]
+    /// on `connections.writes.create` and `connections.writes.resume`).
+    pub retry_policy: Option<RetryPolicy>,
+    /// Optional per-request HTTP timeout override.
+    pub timeout: Option<Duration>,
     /// Optional target description shown to an interactive [`crate::surface::ConfirmPrompt`].
     pub confirm_target: Option<String>,
     /// Optional summary shown to an interactive [`crate::surface::ConfirmPrompt`].
@@ -56,7 +94,7 @@ pub struct WriteOptions {
 }
 
 impl WriteOptions {
-    /// Creates default write options using [`RetryPolicy::Standard`].
+    /// Creates default write options with all overrides unset.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -66,7 +104,7 @@ impl WriteOptions {
     #[must_use]
     pub fn no_auto_retry_on_unknown_outcome() -> Self {
         Self {
-            retry_policy: RetryPolicy::NoAutoRetryOnUnknownOutcome,
+            retry_policy: Some(RetryPolicy::NoAutoRetryOnUnknownOutcome),
             ..Self::default()
         }
     }
@@ -85,10 +123,17 @@ impl WriteOptions {
         self
     }
 
-    /// Sets the [`RetryPolicy`].
+    /// Sets an explicit [`RetryPolicy`] override.
     #[must_use]
     pub const fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
-        self.retry_policy = policy;
+        self.retry_policy = Some(policy);
+        self
+    }
+
+    /// Sets an explicit per-request HTTP timeout override.
+    #[must_use]
+    pub const fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
         self
     }
 
@@ -107,6 +152,15 @@ impl WriteOptions {
     }
 }
 
+/// Internal per-request transport controls.
+pub(crate) struct SendOptions {
+    pub(crate) idempotency_key: Option<String>,
+    pub(crate) etag: Option<String>,
+    pub(crate) retry_policy: RetryPolicy,
+    pub(crate) timeout: Option<Duration>,
+    pub(crate) timeout_floor: Option<Duration>,
+}
+
 /// Internal raw HTTP response buffered with parsed metadata.
 pub(crate) struct RawResponse {
     pub(crate) bytes: Vec<u8>,
@@ -121,6 +175,7 @@ pub(crate) struct Transport {
     auth: TokenProvider,
     surface: SurfaceProfile,
     retries: usize,
+    default_timeout: Option<Duration>,
 }
 
 impl Transport {
@@ -132,13 +187,18 @@ impl Transport {
         timeout: Duration,
         http_client: Option<Client>,
     ) -> Result<Self, ConfigError> {
-        let http = match http_client {
-            Some(client) => client,
-            None => Client::builder()
-                .redirect(redirect::Policy::none())
-                .timeout(timeout)
-                .build()
-                .map_err(|err| ConfigError::new(format!("failed to build HTTP client: {err}")))?,
+        let (http, default_timeout) = match http_client {
+            Some(client) => (client, None),
+            None => (
+                Client::builder()
+                    .redirect(redirect::Policy::none())
+                    .timeout(timeout)
+                    .build()
+                    .map_err(|err| {
+                        ConfigError::new(format!("failed to build HTTP client: {err}"))
+                    })?,
+                Some(timeout),
+            ),
         };
         let base_prefix = normalize_base_prefix(&base_url);
         Ok(Self {
@@ -148,6 +208,7 @@ impl Transport {
             auth,
             surface,
             retries,
+            default_timeout,
         })
     }
 
@@ -201,11 +262,24 @@ impl Transport {
         method: Method,
         url: Url,
         body: Option<Vec<u8>>,
-        idempotency_key: Option<String>,
-        etag: Option<String>,
-        retry_policy: RetryPolicy,
+        options: SendOptions,
     ) -> Result<RawResponse, Error> {
         self.ensure_same_base(&url)?;
+
+        let SendOptions {
+            idempotency_key,
+            etag,
+            retry_policy,
+            timeout,
+            timeout_floor,
+        } = options;
+
+        let effective_timeout = match (timeout, self.default_timeout, timeout_floor) {
+            (Some(explicit), _, _) => Some(explicit),
+            (None, Some(default_dur), Some(floor)) => Some(default_dur.max(floor)),
+            (None, Some(default_dur), None) => Some(default_dur),
+            (None, None, _) => None,
+        };
 
         let is_write = is_write_method(&method);
         let effective_key = if is_write {
@@ -253,6 +327,9 @@ impl Transport {
                 .http
                 .request(method.clone(), url.clone())
                 .headers(headers);
+            if let Some(dur) = effective_timeout {
+                request = request.timeout(dur);
+            }
             if let Some(payload) = body.as_ref() {
                 request = request.body(payload.clone());
             }
@@ -263,6 +340,7 @@ impl Transport {
                     let timed_out = err.is_timeout();
                     let unknown_outcome = is_write;
                     if retry_policy == RetryPolicy::NoAutoRetryOnUnknownOutcome
+                        || (timed_out && is_write)
                         || attempt >= self.retries
                     {
                         return Err(Error::Network(NetworkError::new(
@@ -299,6 +377,7 @@ impl Transport {
                 Err(err) => {
                     let timed_out = err.is_timeout();
                     if retry_policy == RetryPolicy::NoAutoRetryOnUnknownOutcome
+                        || (timed_out && is_write)
                         || attempt >= self.retries
                     {
                         return Err(Error::Network(NetworkError::new(
